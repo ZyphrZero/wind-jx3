@@ -103,6 +103,18 @@ public class Jx3RecordRepository {
         return record == null ? null : mapper.valueToTree(record.get("state"));
     }
 
+    /** 仅供旧区服状态初始化恢复停服时间；无事件的首次基线不能推算维护开始时间。 */
+    public Instant latestServerClosingAt(String key) {
+        Query query = Query.query(Criteria.where("key").is(key)
+                .and("event.type").is("jx3.server.changed")
+                .and("event.data.status").is("unreachable")
+                .and("event.occurredAt").ne(null))
+                .with(Sort.by(Sort.Direction.DESC, "revision"));
+        query.fields().include("event.occurredAt").exclude("_id");
+        Document record = mongo.findOne(query, Document.class, COLLECTION);
+        return record == null ? null : Jx3Time.parse(record.get("event", Document.class).getString("occurredAt"));
+    }
+
     private boolean saveArticle(String key, ObjectNode state, Jx3Event event) {
         if (!state.hasNonNull("publishedAt")) {
             throw new IllegalArgumentException("文章缺少有效的官方发布时间");

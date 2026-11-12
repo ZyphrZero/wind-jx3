@@ -113,7 +113,11 @@ public class Jx3PollingScheduler {
             }
         }
 
-        private Duration retryAfter(RuntimeException exception) {
+        private synchronized Duration retryAfter(RuntimeException exception) {
+            // 关闭时主动取消正在执行的采集，不将这类结束过程记为来源故障。
+            if (stopped) {
+                return interval;
+            }
             failures = Math.min(6, failures + 1);
             long delayMillis = backoff ? Math.min(600_000, interval.toMillis() * (1L << (failures - 1)))
                     : interval.toMillis();

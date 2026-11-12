@@ -11,8 +11,12 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class CeicEarthquakeClient {
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private final HttpClient http;
     private final ObjectMapper mapper;
     private final EarthquakeProperties properties;
@@ -24,9 +28,11 @@ public class CeicEarthquakeClient {
     }
 
     public List<EarthquakeReport> fetch() {
+        var pending = http.sendAsync(HttpRequest.newBuilder(properties.endpoint())
+                .timeout(REQUEST_TIMEOUT).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         try {
-            var response = http.send(HttpRequest.newBuilder(properties.endpoint())
-                    .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            // Java 21 的请求超时只覆盖响应头；整段正文也必须限时，避免卡住后续轮询。
+            var response = pending.get(REQUEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("官方地震接口 HTTP " + response.statusCode());
             }
@@ -41,9 +47,15 @@ public class CeicEarthquakeClient {
                 reports.add(EarthquakeReport.fromCeic(item));
             }
             return reports;
+        } catch (TimeoutException exception) {
+            pending.cancel(true);
+            throw new IllegalStateException("官方地震采集超时（10 秒，含响应正文）", exception);
         } catch (InterruptedException exception) {
+            pending.cancel(true);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("官方地震采集被中断", exception);
+        } catch (ExecutionException exception) {
+            throw new IllegalStateException("官方地震采集失败", exception.getCause());
         } catch (IOException exception) {
             throw new IllegalStateException("官方地震采集失败", exception);
         }

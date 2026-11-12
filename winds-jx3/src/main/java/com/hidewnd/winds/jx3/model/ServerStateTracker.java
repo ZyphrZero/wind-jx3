@@ -6,6 +6,7 @@ import java.time.Instant;
 public class ServerStateTracker {
     private String confirmedStatus;
     private ProbeStatus candidate;
+    private int consecutiveObservations;
     private Instant firstObservedAt;
     private ProbeStatus lastProbeStatus;
 
@@ -13,18 +14,23 @@ public class ServerStateTracker {
         lastProbeStatus = result;
         if (result == ProbeStatus.UNKNOWN) {
             candidate = null;
+            consecutiveObservations = 0;
             return null;
         }
         if (candidate != result) {
             candidate = result;
+            consecutiveObservations = 1;
             firstObservedAt = now;
             return null;
         }
-        String status = result == ProbeStatus.REACHABLE ? "reachable" : "unreachable";
-        if (confirmedStatus == null) {
-            confirmedStatus = status;
+        // 维护期间可能一直连接超时；连续五次才确认不可达，其余明确结果仍需两次。
+        int requiredObservations = result == ProbeStatus.TIMEOUT ? 5 : 2;
+        consecutiveObservations = Math.min(consecutiveObservations + 1, requiredObservations);
+        if (consecutiveObservations < requiredObservations) {
             return null;
         }
+        String status = result == ProbeStatus.REACHABLE ? "reachable" : "unreachable";
+        // 首次基线也只提出候选，由服务在保存成功后统一确认。
         return status.equals(confirmedStatus)
                 ? null
                 : new ServerTransition(status, firstObservedAt);

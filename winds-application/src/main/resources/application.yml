@@ -30,10 +30,7 @@ springdoc:
     - group: default
       paths-to-match: /**
       packages-to-scan:
-        - com.hidewnd.winds.costing.controller
-        - com.hidewnd.winds.aggregation.controller
-        - com.hidewnd.winds.bot.huangli.controller
-        - com.hidewnd.winds.scout.controller
+        - com.hidewnd.winds
 
 winds:
   # 所有模块共用官方驱动连接池；地址、认证仍使用 spring.data.mongodb。

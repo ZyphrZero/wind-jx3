@@ -9,12 +9,13 @@ import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
-/** 只探测网关 TCP 连通性；超时和路由错误不能作为维护证据。 */
+/** 只探测网关 TCP 连通性；连接超时单独计数，路由等错误仍视为未知。 */
 public class TcpServerProbe {
     private final int timeoutMillis;
 
@@ -38,12 +39,16 @@ public class TcpServerProbe {
         } catch (IOException exception) {
             String detail = Objects.toString(exception.getMessage(), "");
             String message = detail.toLowerCase(Locale.ROOT);
-            // ConnectException 也可能包含网络不可达；仅明确拒绝才参与关服确认。
+            // ConnectException 也可能包含网络不可达，不能一概作为连接被拒绝。
             boolean refused =
                     exception instanceof ConnectException
                             && (message.contains("refused") || message.contains("拒绝"));
+            ProbeStatus status = refused ? ProbeStatus.REFUSED : ProbeStatus.UNKNOWN;
+            if (exception instanceof SocketTimeoutException) {
+                status = ProbeStatus.TIMEOUT;
+            }
             return new ServerProbeResult(
-                    refused ? ProbeStatus.REFUSED : ProbeStatus.UNKNOWN,
+                    status,
                     exception.getClass().getSimpleName(),
                     detail,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
