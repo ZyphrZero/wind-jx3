@@ -119,7 +119,7 @@ public class WeiboCookieStore {
         if (!StringUtils.hasText(cookieHeader)) {
             return cookies;
         }
-        for (String item : cookieHeader.split(";")) {
+        for (String item : cookieHeader.split("[;\\r\\n]+")) {
             String[] pair = item.trim().split("=", 2);
             if (pair.length == 2 && StringUtils.hasText(pair[0])) {
                 cookies.add(new WeiboCookie(

@@ -18,11 +18,11 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @Slf4j
-@RestControllerAdvice(assignableTypes = WeiboManagementController.class)
+@RestControllerAdvice(assignableTypes = {WeiboManagementController.class, WeiboMonitorController.class})
 public class ScoutApiExceptionHandler {
 
     /** 缺失查询参数和非法 JSON 统一返回 400，不回显原始输入。 */
-    @ExceptionHandler({MissingServletRequestParameterException.class, HttpMessageNotReadableException.class})
+    @ExceptionHandler({MissingServletRequestParameterException.class, HttpMessageNotReadableException.class, org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
     public ResponseEntity<R<Object>> handleMalformedRequest(Exception exception) {
         return response(HttpStatus.BAD_REQUEST, "请求参数缺失或格式错误");
     }

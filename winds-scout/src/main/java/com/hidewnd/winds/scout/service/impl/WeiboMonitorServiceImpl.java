@@ -1,5 +1,8 @@
 package com.hidewnd.winds.scout.service.impl;
 
+import com.hidewnd.winds.scout.dto.WeiboMonitorRecord;
+import com.hidewnd.winds.scout.dto.WeiboMonitorTask;
+import com.hidewnd.winds.scout.dto.WeiboMonitorSnapshot;
 import com.hidewnd.winds.scout.event.WeiboUpdatedEvent;
 import com.hidewnd.winds.scout.exception.WeiboCookieUpdateException;
 import com.hidewnd.winds.scout.model.WeiboAccount;
@@ -7,6 +10,7 @@ import com.hidewnd.winds.scout.model.WeiboBlogger;
 import com.hidewnd.winds.scout.model.WeiboPost;
 import com.hidewnd.winds.scout.repository.WeiboBloggerRepository;
 import com.hidewnd.winds.scout.repository.WeiboPostRepository;
+import com.hidewnd.winds.scout.repository.WeiboMonitorRepository;
 import com.hidewnd.winds.scout.service.WeiboAccountPoolService;
 import com.hidewnd.winds.scout.service.WeiboFetchService;
 import com.hidewnd.winds.scout.service.WeiboMonitorService;
@@ -37,13 +41,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
+import static com.hidewnd.winds.scout.service.WeiboMonitorPolicy.*;
+
 /** 按博主请求开始时间调度；HTTP 抓取与同 UID 的按序入库分别管理。 */
 @Slf4j
 @Service
 public class WeiboMonitorServiceImpl implements WeiboMonitorService {
     private static final DateTimeFormatter POST_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final Duration POLL_INTERVAL = Duration.ofSeconds(150);
-    private static final Duration MAX_INTERVAL = Duration.ofSeconds(180);
+    private static final Comparator<PollState> DISPATCH_ORDER = Comparator
+            .comparing((PollState state) -> state.lastStarted == null ? Instant.MIN : state.lastStarted)
+            .thenComparing(state -> state.uid);
 
     private final WeiboBloggerRepository bloggerRepository;
     private final WeiboAccountPoolService accountPool;
@@ -53,10 +60,13 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
     private final Clock clock;
     private final AsyncTaskExecutor executor;
     private final IntSupplier pauseSeconds;
+    private final WeiboMonitorRepository monitorRepository;
+    private Instant nextSnapshot = Instant.MIN;
     private final String leaseOwner = UUID.randomUUID().toString();
     // 调度与基线初始化持有实例锁登记 UID；工作线程只在 UID 锁内维护处理队列。
     private final Map<String, PollState> states = new HashMap<>();
-    private final Instant[] nextDispatch = {Instant.MIN, Instant.MIN};
+    private final Instant[] nextDispatch = java.util.stream.IntStream.range(0, LANES)
+            .mapToObj(index -> Instant.MIN).toArray(Instant[]::new);
     private Instant nextRefresh = Instant.MIN;
     private LocalDateTime activeSince;
     private boolean dispatchEnabled;
@@ -65,14 +75,14 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
     public WeiboMonitorServiceImpl(WeiboBloggerRepository bloggerRepository, WeiboAccountPoolService accountPool,
             WeiboFetchService fetchService, WeiboPostRepository postRepository,
             ApplicationEventPublisher eventPublisher, Clock clock,
-            @Qualifier("asyncTaskExecutor") AsyncTaskExecutor executor) {
+            @Qualifier("asyncTaskExecutor") AsyncTaskExecutor executor, WeiboMonitorRepository monitorRepository) {
         this(bloggerRepository, accountPool, fetchService, postRepository, eventPublisher, clock, executor,
-                () -> ThreadLocalRandom.current().nextInt(16));
+                () -> ThreadLocalRandom.current().nextInt(16), monitorRepository);
     }
 
     WeiboMonitorServiceImpl(WeiboBloggerRepository bloggerRepository, WeiboAccountPoolService accountPool,
             WeiboFetchService fetchService, WeiboPostRepository postRepository,
-            ApplicationEventPublisher eventPublisher, Clock clock, AsyncTaskExecutor executor, IntSupplier pauseSeconds) {
+            ApplicationEventPublisher eventPublisher, Clock clock, AsyncTaskExecutor executor, IntSupplier pauseSeconds, WeiboMonitorRepository monitorRepository) {
         this.bloggerRepository = bloggerRepository;
         this.accountPool = accountPool;
         this.fetchService = fetchService;
@@ -81,6 +91,7 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
         this.clock = clock;
         this.executor = executor;
         this.pauseSeconds = pauseSeconds;
+        this.monitorRepository = monitorRepository;
     }
 
     @Scheduled(fixedDelay = 1_000L, initialDelay = 10_000L)
@@ -89,6 +100,7 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
         Instant now = clock.instant();
         if (!now.isBefore(nextRefresh)) {
             nextRefresh = now.plusSeconds(30);
+            boolean leaseAcquired = false;
             try {
                 if (!postRepository.tryAcquirePollLease(leaseOwner, now)) {
                     dispatchEnabled = false;
@@ -96,6 +108,7 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
                     log.info("微博监听暂停派发：未获得轮询租约");
                     return;
                 }
+                leaseAcquired = true;
                 List<WeiboBlogger> bloggers = bloggerRepository.findSubscribed();
                 dispatchEnabled = true;
                 if (activeSince == null) activeSince = LocalDateTime.ofInstant(now, clock.getZone());
@@ -119,6 +132,7 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
             } catch (RuntimeException exception) {
                 // 暂停派发，但不能把一次刷新故障当成新的监听起点，否则会静默过滤故障期间的新微博。
                 dispatchEnabled = false;
+                if (leaseAcquired) publishSnapshot(now);
                 log.warn("微博监听租约或订阅刷新失败，暂停派发，异常类型={}", exception.getClass().getSimpleName());
                 return;
             }
@@ -130,8 +144,7 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
         List<PollState> due = states.values().stream()
                 .filter(state -> state.subscribed && !state.fetching && state.baselineRequests == 0)
                 .filter(state -> state.lastStarted == null || !now.isBefore(state.lastStarted.plus(POLL_INTERVAL)))
-                .sorted(Comparator.comparing((PollState state) -> state.lastStarted == null ? Instant.MIN : state.lastStarted)
-                        .thenComparing(state -> state.uid))
+                .sorted(DISPATCH_ORDER)
                 .toList();
         int index = 0;
         boolean noAccount = false;
@@ -146,6 +159,8 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
             WeiboBlogger blogger = state.blogger;
             LocalDateTime baselineSince = activeSince;
             state.fetching = true;
+            state.currentStarted = null;
+            state.accountId = selected.get().getId();
             nextDispatch[lane] = clock.instant().plusSeconds(pauseSeconds.getAsInt());
             try {
                 executor.execute(() -> fetch(state, blogger, selected.get(), baselineSince));
@@ -155,6 +170,8 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
                 log.warn("微博抓取提交失败，uid={}，异常类型={}", blogger.getUid(), exception.getClass().getSimpleName());
             }
         }
+        // 提交完成后在调度线程统一采样；短请求完成后从历史记录查看。
+        if (index > 0) publishSnapshot(now);
         for (PollState state : states.values()) {
             if (!state.subscribed) continue;
             Instant last = state.lastStarted == null ? state.discoveredAt : state.lastStarted;
@@ -166,6 +183,32 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
                                 : noAccount ? "无可用抓取账号" : "等待错峰派发或调度积压");
             }
         }
+        if (!now.isBefore(nextSnapshot)) {
+            nextSnapshot = now.plusSeconds(10);
+            publishSnapshot(now);
+        }
+    }
+
+    private void publishSnapshot(Instant now) {
+        try {
+            var current = states.values().stream().filter(state -> state.fetching)
+                    .sorted(Comparator.comparing(state -> state.uid)).map(this::taskSnapshot).toList();
+            var next = states.values().stream()
+                    .filter(state -> state.subscribed && !state.fetching && state.baselineRequests == 0)
+                    .sorted(DISPATCH_ORDER).limit(nextDispatch.length).map(this::taskSnapshot).toList();
+            monitorRepository.saveSnapshot(leaseOwner, new WeiboMonitorSnapshot(now, dispatchEnabled,
+                    POLL_INTERVAL.toSeconds(), MAX_INTERVAL.toSeconds(), LANES, current, next));
+            nextSnapshot = now.plusSeconds(10);
+        } catch (RuntimeException exception) {
+            log.warn("微博调度快照保存失败，异常类型={}", exception.getClass().getSimpleName());
+        }
+    }
+
+    private WeiboMonitorTask taskSnapshot(PollState state) {
+        return new WeiboMonitorTask(state.uid, state.blogger == null ? state.uid : state.blogger.getScreenName(),
+                state.fetching ? state.accountId : null, state.fetching ? state.currentStarted : null,
+                state.lastStarted, state.lastStarted == null ? state.discoveredAt : state.lastStarted.plus(POLL_INTERVAL),
+                state.fetching ? state.currentStarted == null ? "waiting_http" : "fetching" : "queued");
     }
 
     @Override
@@ -201,12 +244,19 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
     }
 
     private void fetch(PollState state, WeiboBlogger blogger, WeiboAccount account, LocalDateTime baselineSince) {
+        Attempt attempt = new Attempt(blogger.getUid(), blogger.getScreenName(), account.getId(),
+                clock.instant(), System.nanoTime());
+        String result = "process_failed";
+        boolean queued = false;
         try {
             Optional<WeiboPost> latest;
             try {
                 latest = fetchService.fetchLatest(blogger.getUid(), blogger.getScreenName(), account, startedAt -> {
                     Instant previous = state.lastStarted;
                     state.lastStarted = startedAt;
+                    state.currentStarted = startedAt;
+                    attempt.startedAt = startedAt;
+                    attempt.intervalMs = previous == null ? null : Duration.between(previous, startedAt).toMillis();
                     long intervalMs = previous == null ? 0 : Duration.between(previous, startedAt).toMillis();
                     log.info("微博监听请求开始，uid={}，intervalMs={}", blogger.getUid(), intervalMs);
                     if (intervalMs > MAX_INTERVAL.toMillis()) {
@@ -215,33 +265,41 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
                     }
                 });
             } catch (WeiboCookieUpdateException | CancellationException exception) {
+                result = "interrupted";
                 accountPool.releaseAccount(account);
                 log.warn("微博抓取中断或Cookie状态更新失败，uid={}，accountId={}，异常类型={}",
                         blogger.getUid(), account.getId(), exception.getClass().getSimpleName());
                 return;
             } catch (RuntimeException exception) {
+                result = "fetch_failed";
                 accountPool.recordFailure(account, exception);
                 log.warn("微博请求失败，uid={}，异常类型={}", blogger.getUid(), exception.getClass().getSimpleName());
                 return;
             }
             accountPool.recordSuccess(account);
-            if (latest.isEmpty()) return;
+            if (latest.isEmpty()) {
+                result = "no_post";
+                return;
+            }
             synchronized (state) {
-                state.pending.addLast(new PendingPost(latest.get(), baselineSince, System.nanoTime()));
+                state.pending.addLast(new PendingPost(latest.get(), baselineSince, System.nanoTime(), attempt));
+                queued = true;
                 if (state.processing || state.pending.size() > 1) {
                     log.warn("微博处理积压，uid={}，pendingCount={}", blogger.getUid(), state.pending.size());
                 }
             }
-            startProcessing(state);
         } catch (RuntimeException exception) {
             // 本地状态或入队失败不能算作上游账号失败；下一轮仍可继续抓取。
+            result = "process_failed";
             log.warn("微博抓取结果处理失败，uid={}，异常类型={}", blogger.getUid(), exception.getClass().getSimpleName());
         } finally {
             synchronized (state) {
                 state.fetching = false;
                 state.notifyAll();
             }
+            if (!queued) finishRecord(attempt, result);
         }
+        startProcessing(state);
     }
 
     private void startProcessing(PollState state) {
@@ -278,6 +336,7 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
             }
             long processingAt = System.nanoTime();
             WeiboPost post = pending.post();
+            String result = "process_failed";
             try {
                 boolean hasBaseline = postRepository.hasPosts(post.uid());
                 boolean historical = false;
@@ -291,22 +350,38 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
                 boolean noPush = !hasBaseline || historical;
                 boolean inserted = postRepository.saveOrSync(post, noPush);
                 if (!inserted) {
+                    result = "no_change";
                     log.info("微博监听无新增，uid={}，weiboId={}", post.uid(), post.weiboId());
                 } else if (noPush) {
+                    result = hasBaseline ? "historical" : "baseline";
                     log.info("微博已保存但不推送，uid={}，weiboId={}，原因={}",
                             post.uid(), post.weiboId(), hasBaseline ? "历史微博" : "首次基线");
                 } else {
                     eventPublisher.publishEvent(new WeiboUpdatedEvent(post));
+                    result = "new_post";
                     log.info("微博更新事件已发布，uid={}，weiboId={}", post.uid(), post.weiboId());
                 }
             } catch (RuntimeException exception) {
+                result = "process_failed";
                 log.warn("微博入库或事件发布失败，uid={}，weiboId={}，异常类型={}",
                         post.uid(), post.weiboId(), exception.getClass().getSimpleName());
             } finally {
+                finishRecord(pending.attempt(), result);
                 log.info("微博处理耗时，uid={}，weiboId={}，processingWaitMs={}，processingMs={}", post.uid(), post.weiboId(),
                         TimeUnit.NANOSECONDS.toMillis(processingAt - pending.queuedAt()),
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - processingAt));
             }
+        }
+    }
+
+    private void finishRecord(Attempt attempt, String result) {
+        try {
+            monitorRepository.saveRecord(new WeiboMonitorRecord(UUID.randomUUID().toString(), attempt.uid, attempt.screenName,
+                    attempt.accountId, attempt.startedAt, clock.instant(), result,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - attempt.startedNanos), attempt.intervalMs));
+        } catch (RuntimeException exception) {
+            // 观测写入失败只报告故障，不能改变账号状态或阻断推送。
+            log.warn("微博监听记录保存失败，异常类型={}", exception.getClass().getSimpleName());
         }
     }
 
@@ -317,6 +392,8 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
         private final Instant discoveredAt;
         private boolean subscribed;
         private volatile Instant lastStarted;
+        private volatile Instant currentStarted;
+        private String accountId;
         private volatile boolean fetching;
         private volatile int baselineRequests;
         private boolean initializingBaseline;
@@ -331,5 +408,22 @@ public class WeiboMonitorServiceImpl implements WeiboMonitorService {
         }
     }
 
-    private record PendingPost(WeiboPost post, LocalDateTime baselineSince, long queuedAt) { }
+    private static final class Attempt {
+        private final String uid;
+        private final String screenName;
+        private final String accountId;
+        private final long startedNanos;
+        private Instant startedAt;
+        private Long intervalMs;
+
+        private Attempt(String uid, String screenName, String accountId, Instant startedAt, long startedNanos) {
+            this.uid = uid;
+            this.screenName = screenName;
+            this.accountId = accountId;
+            this.startedAt = startedAt;
+            this.startedNanos = startedNanos;
+        }
+    }
+
+    private record PendingPost(WeiboPost post, LocalDateTime baselineSince, long queuedAt, Attempt attempt) { }
 }

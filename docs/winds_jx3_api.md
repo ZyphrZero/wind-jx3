@@ -25,6 +25,7 @@
 | --- | --- | --- |
 | 订阅、取消订阅、查询自己订阅的博主、查询最新推文 | 允许 | 允许 |
 | 查看和管理微博抓取账号池 | 禁止 | 允许 |
+| 查看全局订阅、调度快照及七天监听记录 | 禁止 | 允许 |
 | WS 接收微博推文 | 仅已订阅 UID | 仅已订阅 UID |
 | WS 接收微博账号失效预警 | 不接收 | 接收 |
 
@@ -46,6 +47,8 @@
 | 3.7 | GET | `/scout/weibo/alerts` | 管理 Token | 分批补拉当前 Token 未确认的告警 |
 | 3.8 | GET | `/scout/weibo/alerts/{id}` | 管理 Token | 告警快照与当前恢复状态 |
 | 3.9 | POST | `/scout/weibo/alerts/{id}/ack` | 管理 Token | 确认已持久化接收告警 |
+| 3.10 | GET | `/scout/weibo/monitor` | 管理 Token | 查询全局订阅博主、当前查询与下一批候选 |
+| 3.11 | GET | `/scout/weibo/monitor/records` | 管理 Token | 分页查看最近七天的监听记录 |
 | 4.1 | POST | `/costing/one` | 无 | 查询单个技艺制品成本 |
 | 4.2 | POST | `/costing/list` | 无 | 查询多个技艺制品成本 |
 | 4.3 | POST | `/proxy/jx3api` | 无 | 代理调用 JX3API |
@@ -577,7 +580,7 @@ Authorization: Bearer <TOKEN>
 
 ## 3. 微博账号池管理接口
 
-以下 6 个接口全部要求有效 Token 含 `scout.weibo.manage` 权限。这里的“账号”指服务端用于抓取微博的登录账号，不是被订阅的博主。
+本节的账号池、监听快照和历史记录接口均要求有效 Token 含 `scout.weibo.manage` 权限。抓取账号用于登录微博，订阅博主是轮询的查询对象。
 
 ### 3.1 查看抓取账号列表
 
@@ -790,6 +793,8 @@ Authorization: Bearer <MANAGEMENT_TOKEN>
 
 **鉴权：** 有效 Token，且包含 scout.weibo.manage 权限。
 
+`cookie` 可以是完整的请求头值，也可以每行填一项 `名称=值`。支持分号、LF 和 CRLF。值中的等号会保留。
+
 #### 请求参数
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
@@ -980,6 +985,30 @@ Authorization: Bearer <MANAGEMENT_TOKEN>
 ```
 
 **调用说明：** 删除指定抓取账号。账号不存在（包括重复删除）返回 404：微博账号不存在。不会取消任何博主订阅。
+
+### 3.10 全局监听快照
+
+`GET /scout/weibo/monitor` 返回最近一次采样及当前仍有令牌订阅的全部博主。读取接口不会触发微博请求。成功响应的 `obj` 包含以下字段。
+
+| 字段 | 说明 |
+| --- | --- |
+| `bloggers` | 全局订阅列表，博主字段与 2.1 相同 |
+| `checkedAt`、`stale` | 快照采样时间及是否过期。缺少有效租约持有者的快照时，时间为空。超过 30 秒的采样标记为过期 |
+| `dispatchEnabled` | 采样时监听器是否允许派发查询，结合 `stale` 判断 |
+| `pollIntervalSeconds`、`maxIntervalSeconds`、`lanes` | 单博主目标查询间隔、延迟提醒阈值（秒）及派发通道数 |
+| `current`、`next` | 采样时已派发的任务及排序最靠前的下一批候选。任务含 `uid`、`screenName`、`phase`、`accountId`、`startedAt`、`lastStartedAt`、`dueAt`。候选在实际派发前不绑定抓取账号，`dueAt` 表示最早可查询时间 |
+
+### 3.11 近期监听记录
+
+`GET /scout/weibo/monitor/records?page=1&pageSize=10` 返回最近七天已经完成的轮询，按完成时间倒序。页码从 1 开始，每页默认为 10 条，最多 100 条。响应对象包含 `items`、`total`、`page` 和 `pageSize`。
+
+每条记录包含 `id`、`uid`、`screenName`、`accountId`、`startedAt`、`finishedAt`、`durationMs`、`intervalMs` 和 `result`。其中 `intervalMs` 是该博主两次实际请求开始的时间差，首次查询或尚未开始 HTTP 请求时为空。
+
+| 监听结果 | 含义 |
+| --- | --- |
+| `new_post`、`no_change`、`no_post` | 发布了新微博事件、已有微博无新增、未取得有效微博 |
+| `baseline`、`historical` | 首次基线入库、历史内容入库 |
+| `fetch_failed`、`process_failed`、`interrupted` | 查询失败、入库或事件处理失败、查询中断 |
 
 ## 4. 成本、代理与黄历 HTTP 接口
 
