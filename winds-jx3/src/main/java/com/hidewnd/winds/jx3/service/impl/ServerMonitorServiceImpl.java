@@ -122,9 +122,28 @@ public class ServerMonitorServiceImpl implements ServerMonitorService {
                     return new ProbeObservation(server, result, clock.instant(), ticket);
                 }));
             }
+            // 只暂存超时，同一轮的其他结果仍可立即确认并推送。
+            List<ProbeObservation> timeouts = new ArrayList<>();
             for (int index = 0; index < snapshot.size(); index++) {
                 ProbeObservation observation = completed.take().get();
-                acceptProbe(observation.server(), observation.result(), observation.observedAt(), observation.ticket());
+                if (observation.result().status() == ProbeStatus.TIMEOUT) {
+                    timeouts.add(observation);
+                } else {
+                    acceptProbe(observation);
+                }
+            }
+            if (timeouts.size() >= 2 && !probe.canReachInternet()) {
+                log.warn("同轮 {} 个区服网关超时，两个公网地址均无法连接，本轮超时不参与维护判定", timeouts.size());
+                synchronized (this) {
+                    for (ProbeObservation timeout : timeouts) {
+                        ServerState state = states.get(timeout.server().endpoint());
+                        if (state != null && timeout.ticket() >= state.sequence) {
+                            state.tracker.observe(ProbeStatus.UNKNOWN, timeout.observedAt());
+                        }
+                    }
+                }
+            } else {
+                timeouts.forEach(this::acceptProbe);
             }
         } catch (InterruptedException exception) {
             interruptCandidates();
@@ -138,10 +157,14 @@ public class ServerMonitorServiceImpl implements ServerMonitorService {
         }
     }
 
-    private synchronized void acceptProbe(GameServer server, ServerProbeResult result, Instant observedAt, long ticket) {
+    private synchronized void acceptProbe(ProbeObservation observation) {
         if (stopped) {
             return;
         }
+        GameServer server = observation.server();
+        ServerProbeResult result = observation.result();
+        Instant observedAt = observation.observedAt();
+        long ticket = observation.ticket();
         ServerState current = stateFor(server);
         // 核验和轮询共享状态；较早启动但较晚返回的探测不得覆盖新结论。
         if (ticket < current.sequence) {
