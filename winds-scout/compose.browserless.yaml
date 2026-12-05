@@ -1,0 +1,15 @@
+services:
+  browserless:
+    image: ghcr.io/browserless/chromium:v2.64.4
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      TOKEN: ${WEIBO_BROWSERLESS_TOKEN:?请设置浏览器连接令牌}
+      CONCURRENT: "1"
+      DEBUG: "-*"
+      TIMEOUT: "60000"
+    # CDP 使用带令牌的连接地址；仅由应用输出脱敏后的监控记录。
+    logging:
+      driver: none
+    shm_size: 512mb
+    restart: unless-stopped

@@ -18,6 +18,12 @@
     </properties>
 
     <dependencies>
+        <!-- 只连接内网 Chromium，由容器提供浏览器。 -->
+        <dependency>
+            <groupId>com.microsoft.playwright</groupId>
+            <artifactId>playwright</artifactId>
+            <version>1.65.1</version>
+        </dependency>
         <!-- 与 winds-jx3 使用同一版本，解析正文 HTML、实体和媒体属性。 -->
         <dependency>
             <groupId>org.jsoup</groupId>

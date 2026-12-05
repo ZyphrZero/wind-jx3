@@ -13,8 +13,10 @@ import com.hidewnd.winds.scout.repository.WeiboAccountCookieRepository;
 import com.hidewnd.winds.scout.service.WeiboFetchService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -52,6 +54,7 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final RestClient restClient;
+    private final RestClient guestClient;
     private final WeiboResponseParser parser;
     private final WeiboCookieStore cookieStore;
     private final WeiboAccountCookieRepository cookieRepository;
@@ -61,6 +64,14 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
             WeiboResponseParser parser,
             WeiboCookieStore cookieStore,
             WeiboAccountCookieRepository cookieRepository, ObjectMapper objectMapper, Clock clock) {
+        this(restClient, parser, cookieStore, cookieRepository, objectMapper, clock, Optional.empty());
+    }
+
+    @Autowired
+    public WeiboFetchServiceImpl(@Qualifier("weiboRestClient") RestClient restClient,
+            WeiboResponseParser parser, WeiboCookieStore cookieStore, WeiboAccountCookieRepository cookieRepository,
+            ObjectMapper objectMapper, Clock clock, @Qualifier("weiboGuestRestClient") Optional<RestClient> guestClient) {
+        this.guestClient = guestClient.orElse(restClient);
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.restClient = restClient;
@@ -157,7 +168,7 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
             throw new IllegalStateException("微博接口返回异常");
         }
         long selectStarted = System.nanoTime();
-        Optional<ObjectNode> latestCard = parser.selectLatestCard(response);
+        Optional<ObjectNode> latestCard = parser.selectLatestCard(response, account instanceof WeiboGuestSession ? uid : null);
         log.info("微博列表筛选耗时，uid={}，selectMs={}", uid,
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - selectStarted));
         if (latestCard.isEmpty()) {
@@ -289,8 +300,9 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
             RestClientResponseException httpFailure = null;
             long httpStarted = System.nanoTime();
             try {
-                var request = restClient.get().uri(uri).headers(headers -> {
-                    headers.set(HttpHeaders.USER_AGENT, USER_AGENT);
+                var client = account instanceof WeiboGuestSession ? guestClient : restClient;
+                var request = client.get().uri(uri).headers(headers -> {
+                    headers.set(HttpHeaders.USER_AGENT, account instanceof WeiboGuestSession guest ? guest.userAgent : USER_AGENT);
                     if (!cookieHeader.isBlank()) headers.set(HttpHeaders.COOKIE, cookieHeader);
                     if (!xsrfToken.isBlank()) headers.set("x-xsrf-token", xsrfToken);
                     headersCustomizer.accept(headers);
@@ -307,12 +319,25 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
             // 先完整接收字节并释放 HTTP 名额，再解析与写入 Cookie；错误响应同样遵守此边界。
             JsonNode body = null;
             boolean invalidAccount = httpFailure != null && httpFailure.getStatusCode().value() == 401;
+            if (account instanceof WeiboGuestSession) {
+                int status = httpFailure == null ? response.getStatusCode().value() : httpFailure.getStatusCode().value();
+                HttpHeaders headers = httpFailure == null ? response.getHeaders() : httpFailure.getResponseHeaders();
+                if (status >= 300 && status < 400 && headers != null && headers.getLocation() != null
+                        && isLoginLink(headers.getLocation().toString())) throw new WeiboAccountInvalidException();
+                if (status == 403 || status == 418 || status == 429 || status >= 300 && status < 400
+                        || status != 401 && headers != null && headers.getContentType() != null
+                        && headers.getContentType().isCompatibleWith(MediaType.TEXT_HTML)) {
+                    throw new WeiboGuestRestrictedException(WeiboGuestRestrictedException.retryAfter(
+                            headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER), clock));
+                }
+            }
             if (httpFailure == null) {
                 long parseStarted = System.nanoTime();
                 try {
                     byte[] bytes = response.getBody();
                     body = bytes == null || bytes.length == 0 ? null : objectMapper.readTree(bytes);
                 } catch (IOException exception) {
+                    if (account instanceof WeiboGuestSession) throw new WeiboGuestRestrictedException(null);
                     throw new RestClientException("微博响应 JSON 无效", exception);
                 } finally {
                     parseNanos = System.nanoTime() - parseStarted;
@@ -323,6 +348,14 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
                     invalidAccount = message.contains("请先登录") || message.contains("请重新登录")
                             || message.contains("登录失效") || message.contains("登录已过期")
                             || message.contains("未登录");
+                    if (account instanceof WeiboGuestSession) {
+                        String location = body.path("data").path("url").asText("");
+                        if (message.contains("频繁") || message.contains("验证") || message.contains("访问受限")) {
+                            throw new WeiboGuestRestrictedException(null);
+                        }
+                        invalidAccount |= isLoginLink(location);
+                        if (!invalidAccount && !location.isBlank()) throw new WeiboGuestRestrictedException(null);
+                    }
                 }
             }
             long cookieStarted = System.nanoTime();
@@ -343,12 +376,18 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
         }
     }
 
+    private boolean isLoginLink(String location) {
+        // 只识别跳转含义，服务端不会访问上游给出的任意链接。
+        String path = location.split("[?#]", 2)[0];
+        return path.endsWith("/login") || path.contains("/login/") || path.endsWith("/signin");
+    }
+
     private void updateResponseState(WeiboAccount account, URI uri, HttpHeaders responseHeaders, boolean invalidAccount) {
         WeiboCookieUpdateException cookieFailure = null;
         try {
             if (responseHeaders != null
                     && cookieStore.applyResponse(account, uri, responseHeaders.get(HttpHeaders.SET_COOKIE))) {
-                cookieRepository.save(account);
+                if (!(account instanceof WeiboGuestSession)) cookieRepository.save(account);
             }
         } catch (RuntimeException exception) {
             cookieFailure = new WeiboCookieUpdateException("微博Cookie状态保存失败", exception);

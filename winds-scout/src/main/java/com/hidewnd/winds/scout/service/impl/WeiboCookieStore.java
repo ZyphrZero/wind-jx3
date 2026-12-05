@@ -104,7 +104,7 @@ public class WeiboCookieStore {
                     changed |= merge(account.getCookies(), responseCookie, uri, now);
                 }
             } catch (IllegalArgumentException exception) {
-                log.warn("忽略无法解析的微博 Set-Cookie，accountId={}", account.getId(), exception);
+                log.warn("忽略无法解析的微博 Set-Cookie，accountId={}", account.getId());
             }
         }
         if (changed) {
@@ -138,6 +138,8 @@ public class WeiboCookieStore {
 
     private boolean merge(List<WeiboCookie> cookies, HttpCookie source, URI uri, Instant now) {
         String domain = normalizeDomain(source.getDomain() == null ? uri.getHost() : source.getDomain());
+        String issuer = uri.getHost().toLowerCase(Locale.ROOT);
+        if (!issuer.equals(domain) && !issuer.endsWith("." + domain)) return false;
         String path = source.getPath() == null || source.getPath().isBlank()
                 ? defaultPath(uri.getPath())
                 : source.getPath();

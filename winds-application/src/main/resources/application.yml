@@ -57,3 +57,9 @@ winds:
       endpoint: wss://socket.nicemoe.cn
       reconnect-interval: 15s
       heartbeat-timeout: 45s
+
+# 游客仅在真实公开时间线对照通过后启用。
+weibo:
+  guest:
+    enabled: ${WEIBO_GUEST_ENABLED:false}
+    cdp-url: ${WEIBO_GUEST_CDP_URL:ws://127.0.0.1:3000/chromium}

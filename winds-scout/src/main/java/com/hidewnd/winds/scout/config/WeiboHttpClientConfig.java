@@ -1,6 +1,10 @@
 package com.hidewnd.winds.scout.config;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
@@ -23,5 +27,16 @@ public class WeiboHttpClientConfig {
         requestFactory.setConnectTimeout(10_000);
         requestFactory.setReadTimeout(15_000);
         return builder.requestFactory(requestFactory).build();
+    }
+
+    /** 游客登录或验证跳转需要交回调度处理，Cookie 只发送给原始匹配地址。 */
+    @Bean("weiboGuestRestClient")
+    @ConditionalOnProperty(name = "weibo.guest.enabled", havingValue = "true")
+    public RestClient weiboGuestRestClient(RestClient.Builder builder) {
+        var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(10)).build();
+        var factory = new JdkClientHttpRequestFactory(client);
+        factory.setReadTimeout(Duration.ofSeconds(15));
+        return builder.requestFactory(factory).build();
     }
 }

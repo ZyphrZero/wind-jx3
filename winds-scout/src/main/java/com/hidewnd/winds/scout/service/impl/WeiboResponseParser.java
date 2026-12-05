@@ -73,6 +73,10 @@ public class WeiboResponseParser {
     }
 
     Optional<ObjectNode> selectLatestCard(JsonNode root) {
+        return selectLatestCard(root, null);
+    }
+
+    Optional<ObjectNode> selectLatestCard(JsonNode root, String requiredAuthor) {
         ObjectNode latest = null;
         Instant latestTime = Instant.MIN;
         Instant observedAt = clock.instant();
@@ -85,6 +89,8 @@ public class WeiboResponseParser {
                 continue;
             }
             JsonNode mblog = card.path("mblog");
+            // 游客时间线可能混入推荐卡；入库 UID 必须能在原始外层作者上核实。
+            if (requiredAuthor != null && !requiredAuthor.equals(firstText(mblog.path("user"), "idstr", "id"))) continue;
             if (isPinned(mblog) || firstText(mblog, "idstr", "id").isBlank()) {
                 continue;
             }

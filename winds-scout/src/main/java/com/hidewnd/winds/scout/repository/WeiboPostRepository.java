@@ -79,6 +79,15 @@ public class WeiboPostRepository {
      * @return 本次操作是否新增了微博记录
      */
     public boolean saveOrSync(WeiboPost post, boolean noPush) {
+        return writePost(post, noPush, false);
+    }
+
+    /** 游客只补充此前没有的微博，已有条目保留登录态取得的完整内容。 */
+    public boolean saveGuestIfNew(WeiboPost post, boolean noPush) {
+        return writePost(post, noPush, true);
+    }
+
+    private boolean writePost(WeiboPost post, boolean noPush, boolean insertOnly) {
         Update update = new Update()
                 .set("title", post.screenName())
                 .set("content", post.content())
@@ -127,6 +136,14 @@ public class WeiboPostRepository {
                     .unset("retweet_imgs")
                     .unset("retweet_video_cover_imgs")
                     .unset("retweet");
+        }
+        if (insertOnly) {
+            // 沿用同一份字段映射，原子 upsert 命中已有 ID 时不更新任何内容。
+            Document fields = update.getUpdateObject();
+            Update insert = new Update();
+            fields.get("$set", Document.class).forEach(insert::setOnInsert);
+            fields.get("$setOnInsert", Document.class).forEach(insert::setOnInsert);
+            update = insert;
         }
         UpdateResult result = mongoTemplate.upsert(
                 Query.query(Criteria.where("_id").is(post.weiboId())), update, COLLECTION);
