@@ -7,6 +7,7 @@ import com.hidewnd.winds.scout.dto.AccountResponse;
 import com.hidewnd.winds.scout.dto.AccountStatusRequest;
 import com.hidewnd.winds.scout.dto.BloggerCreateRequest;
 import com.hidewnd.winds.scout.dto.BloggerResponse;
+import com.hidewnd.winds.scout.dto.BloggerSearchResult;
 import com.hidewnd.winds.scout.service.WeiboManagementService;
 import com.hidewnd.winds.scout.service.WeiboSubscriptionService;
 import com.hidewnd.winds.scout.model.WeiboPost;
@@ -64,6 +65,13 @@ public class WeiboManagementController {
     public R<List<BloggerResponse>> listBloggers(
             @Parameter(hidden = true) @RequestAttribute(ScoutManagementInterceptor.TOKEN_ATTRIBUTE) String token) {
         return R.successByObj(subscriptions.listBloggers(token));
+    }
+
+    @Operation(summary = "模糊检索微博博主")
+    @GetMapping("/bloggers/search")
+    public R<List<BloggerSearchResult>> searchBloggers(
+            @Parameter(description = "博主名称关键词", required = true) @RequestParam("q") String query) {
+        return R.successByObj(subscriptions.searchBloggers(query));
     }
 
     @Operation(summary = "订阅微博博主", description = "传UID或仅传screenName全称；查询官方名称、头像及最新推文，先将推文作为不推送的基线落库，再保存并返回博主；无有效推文仍可订阅，重复订阅刷新资料及基线，别称仅首次建档时写入")

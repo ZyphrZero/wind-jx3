@@ -3,6 +3,7 @@ package com.hidewnd.winds.scout.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hidewnd.winds.scout.dto.BloggerSearchResult;
 import com.hidewnd.winds.scout.exception.WeiboCookieUpdateException;
 import com.hidewnd.winds.scout.exception.WeiboAccountInvalidException;
 import com.hidewnd.winds.scout.exception.ScoutApiException;
@@ -32,7 +33,10 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.Optional;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -108,21 +112,7 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
 
     @Override
     public Optional<String> findUidByScreenName(String screenName, WeiboAccount account) {
-        if (screenName == null || screenName.isBlank()) {
-            throw new IllegalArgumentException("微博博主全称不能为空");
-        }
-        URI uri = UriComponentsBuilder.fromHttpUrl(API_URL)
-                .queryParam("containerid", "{container}").queryParam("page_type", "searchall")
-                .encode().buildAndExpand("100103type=3&q=" + screenName + "&t=0").toUri();
-        JsonNode response = getJson(uri, account, headers -> {
-            headers.set(HttpHeaders.ACCEPT, "application/json");
-            headers.set(HttpHeaders.REFERER, "https://m.weibo.cn/");
-            headers.set("x-requested-with", "XMLHttpRequest");
-        });
-        if (response == null || response.path("ok").asInt() != 1
-                || !response.path("data").path("cards").isArray()) {
-            throw new IllegalStateException("微博用户搜索响应异常");
-        }
+        JsonNode response = searchUsersResponse(screenName, account, "微博博主全称不能为空");
         Set<String> matches = new LinkedHashSet<>();
         // 搜索结果可能把同一用户放在多个卡片中；只接受全称完全相等的用户，不猜测相似名称。
         for (JsonNode user : response.path("data").path("cards").findValues("user")) {
@@ -138,6 +128,53 @@ public class WeiboFetchServiceImpl implements WeiboFetchService {
             throw new ScoutApiException(HttpStatus.CONFLICT, "存在多个同名微博博主，请使用UID");
         }
         return matches.stream().findFirst();
+    }
+
+    @Override
+    public List<BloggerSearchResult> searchUsers(String keyword, WeiboAccount account) {
+        if (keyword == null || keyword.isBlank() || keyword.trim().length() > 100) {
+            throw new IllegalArgumentException("微博用户搜索关键词无效");
+        }
+        JsonNode response = searchUsersResponse(keyword.trim(), account, "微博用户搜索关键词无效");
+        Map<String, BloggerSearchResult> results = new LinkedHashMap<>();
+        for (JsonNode user : response.path("data").path("cards").findValues("user")) {
+            String uid = user.path("idstr").asText("").trim();
+            if (uid.isEmpty()) {
+                uid = user.path("id").asText("").trim();
+            }
+            String screenName = user.path("screen_name").asText("").trim();
+            if (!uid.matches("\\d+") || screenName.isEmpty()) {
+                continue;
+            }
+            String avatar = user.path("avatar_hd").asText("").trim();
+            if (avatar.isEmpty()) {
+                avatar = user.path("profile_image_url").asText("").trim();
+            }
+            results.putIfAbsent(uid, new BloggerSearchResult(uid, screenName, avatar.isEmpty() ? null : avatar));
+            if (results.size() >= 20) {
+                break;
+            }
+        }
+        return List.copyOf(results.values());
+    }
+
+    private JsonNode searchUsersResponse(String keyword, WeiboAccount account, String blankMessage) {
+        if (keyword == null || keyword.isBlank()) {
+            throw new IllegalArgumentException(blankMessage);
+        }
+        URI uri = UriComponentsBuilder.fromHttpUrl(API_URL)
+                .queryParam("containerid", "{container}").queryParam("page_type", "searchall")
+                .encode().buildAndExpand("100103type=3&q=" + keyword + "&t=0").toUri();
+        JsonNode response = getJson(uri, account, headers -> {
+            headers.set(HttpHeaders.ACCEPT, "application/json");
+            headers.set(HttpHeaders.REFERER, "https://m.weibo.cn/");
+            headers.set("x-requested-with", "XMLHttpRequest");
+        });
+        if (response == null || response.path("ok").asInt() != 1
+                || !response.path("data").path("cards").isArray()) {
+            throw new IllegalStateException("微博用户搜索响应异常");
+        }
+        return response;
     }
 
     @Override

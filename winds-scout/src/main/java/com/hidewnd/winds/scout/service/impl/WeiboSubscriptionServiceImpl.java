@@ -2,6 +2,7 @@ package com.hidewnd.winds.scout.service.impl;
 
 import com.hidewnd.winds.scout.dto.BloggerCreateRequest;
 import com.hidewnd.winds.scout.dto.BloggerResponse;
+import com.hidewnd.winds.scout.dto.BloggerSearchResult;
 import com.hidewnd.winds.scout.exception.ScoutApiException;
 import com.hidewnd.winds.scout.exception.WeiboCookieUpdateException;
 import com.hidewnd.winds.scout.model.WeiboAccount;
@@ -56,6 +57,31 @@ public class WeiboSubscriptionServiceImpl implements WeiboSubscriptionService {
     public BloggerResponse getBlogger(String token, String uid) {
         return BloggerResponse.from(bloggers.findByUidAndTokensContaining(uid, token)
                 .orElseThrow(() -> new ScoutApiException(HttpStatus.NOT_FOUND, "未订阅该微博博主")));
+    }
+
+    @Override
+    public List<BloggerSearchResult> searchBloggers(String query) {
+        String trimmed = query == null ? "" : query.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 100) {
+            throw new ScoutApiException(HttpStatus.BAD_REQUEST, "博主名称关键词无效");
+        }
+        WeiboAccount account = pool.chooseAccount()
+                .orElseThrow(() -> new ScoutApiException(HttpStatus.SERVICE_UNAVAILABLE, "没有可用的微博账号"));
+        List<BloggerSearchResult> results;
+        try {
+            results = fetch.searchUsers(trimmed, account);
+        } catch (ScoutApiException exception) {
+            pool.recordSuccess(account);
+            throw exception;
+        } catch (WeiboCookieUpdateException | CancellationException exception) {
+            pool.releaseAccount(account);
+            throw exception;
+        } catch (RuntimeException exception) {
+            pool.recordFailure(account, exception);
+            throw new ScoutApiException(HttpStatus.BAD_GATEWAY, "微博用户搜索失败");
+        }
+        pool.recordSuccess(account);
+        return results;
     }
 
     @Override

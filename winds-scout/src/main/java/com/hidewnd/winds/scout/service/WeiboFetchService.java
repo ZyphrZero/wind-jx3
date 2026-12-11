@@ -1,10 +1,12 @@
 package com.hidewnd.winds.scout.service;
 
+import com.hidewnd.winds.scout.dto.BloggerSearchResult;
 import com.hidewnd.winds.scout.model.WeiboAccount;
 import com.hidewnd.winds.scout.model.WeiboPost;
 import com.hidewnd.winds.scout.model.WeiboUserProfile;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -18,6 +20,9 @@ public interface WeiboFetchService {
 
     /** 使用微博用户搜索精确匹配全称并返回 UID；无匹配返回空，歧义明确报错。 */
     Optional<String> findUidByScreenName(String screenName, WeiboAccount account);
+
+    /** 使用微博用户搜索按关键词模糊查询博主候选列表，按 UID 去重且最多返回 20 条。 */
+    List<BloggerSearchResult> searchUsers(String keyword, WeiboAccount account);
 
     /**
      * 使用指定抓取账号查询博主最新一条非置顶微博，并补全长文本内容。

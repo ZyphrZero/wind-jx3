@@ -8,6 +8,7 @@ import com.hidewnd.winds.scout.exception.ScoutApiException;
 import com.hidewnd.winds.scout.repository.WeiboBloggerRepository;
 import com.hidewnd.winds.scout.repository.WeiboMonitorRepository;
 import io.swagger.v3.oas.annotations.Operation;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
@@ -54,5 +55,15 @@ public class WeiboMonitorController {
             throw new ScoutApiException(HttpStatus.BAD_REQUEST, "分页参数无效");
         }
         return R.successByObj(new WeiboMonitorRecordsResponse(monitor.records(page, pageSize), monitor.countRecords(), page, pageSize));
+    }
+
+    @DeleteMapping("/records")
+    @WeiboAccountManagement
+    @Operation(summary = "批量清理监听记录")
+    public R<WeiboMonitorRecordsDeleteResponse> deleteRecords(@Valid @RequestBody WeiboMonitorRecordsDeleteRequest request) {
+        long deleted = Boolean.TRUE.equals(request.all())
+                ? monitor.deleteAllRecords()
+                : monitor.deleteRecords(request.ids());
+        return R.successByObj(new WeiboMonitorRecordsDeleteResponse(deleted));
     }
 }

@@ -2,6 +2,7 @@ package com.hidewnd.winds.scout.service;
 
 import com.hidewnd.winds.scout.dto.BloggerCreateRequest;
 import com.hidewnd.winds.scout.dto.BloggerResponse;
+import com.hidewnd.winds.scout.dto.BloggerSearchResult;
 import com.hidewnd.winds.scout.model.WeiboPost;
 import java.util.List;
 import java.util.Set;
@@ -12,6 +13,8 @@ public interface WeiboSubscriptionService {
     List<BloggerResponse> listBloggers(String token);
     /** 返回已订阅博主详情，未订阅时返回 404。 */
     BloggerResponse getBlogger(String token, String uid);
+    /** 按关键词模糊检索微博博主候选列表。 */
+    List<BloggerSearchResult> searchBloggers(String query);
     /** 以 UID 或微博全称订阅；已有博主的共享信息保持不变。 */
     BloggerResponse subscribe(String token, BloggerCreateRequest request);
     /** 幂等取消调用者的订阅，保留博主与历史推文。 */

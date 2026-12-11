@@ -72,6 +72,17 @@ public class WeiboMonitorRepository {
                 .skip((long) (page - 1) * pageSize).limit(pageSize), WeiboMonitorRecord.class, RECORDS);
     }
 
+    public long deleteRecords(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        return mongo.remove(Query.query(Criteria.where("_id").in(ids)), RECORDS).getDeletedCount();
+    }
+
+    public long deleteAllRecords() {
+        return mongo.remove(new Query(), RECORDS).getDeletedCount();
+    }
+
     private Query recent() {
         // TTL 清理异步执行，查询同时限定七天窗口。
         return Query.query(Criteria.where("finishedAt").gt(Date.from(clock.instant().minus(Duration.ofDays(7)))));
