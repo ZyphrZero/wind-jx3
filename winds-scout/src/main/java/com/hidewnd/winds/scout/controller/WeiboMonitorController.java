@@ -61,9 +61,14 @@ public class WeiboMonitorController {
     @WeiboAccountManagement
     @Operation(summary = "批量清理监听记录")
     public R<WeiboMonitorRecordsDeleteResponse> deleteRecords(@Valid @RequestBody WeiboMonitorRecordsDeleteRequest request) {
-        long deleted = Boolean.TRUE.equals(request.all())
-                ? monitor.deleteAllRecords()
-                : monitor.deleteRecords(request.ids());
+        long deleted;
+        if (Boolean.TRUE.equals(request.all())) {
+            deleted = monitor.deleteAllRecords();
+        } else if (request.beforeDays() != null) {
+            deleted = monitor.deleteRecordsBefore(request.beforeDays());
+        } else {
+            deleted = monitor.deleteRecords(request.ids());
+        }
         return R.successByObj(new WeiboMonitorRecordsDeleteResponse(deleted));
     }
 }

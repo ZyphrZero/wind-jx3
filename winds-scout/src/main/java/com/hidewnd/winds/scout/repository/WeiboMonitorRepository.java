@@ -83,6 +83,14 @@ public class WeiboMonitorRepository {
         return mongo.remove(new Query(), RECORDS).getDeletedCount();
     }
 
+    public long deleteRecordsBefore(int days) {
+        if (days <= 0) {
+            return 0;
+        }
+        Date cutoff = Date.from(clock.instant().minus(Duration.ofDays(days)));
+        return mongo.remove(Query.query(Criteria.where("finishedAt").lt(cutoff)), RECORDS).getDeletedCount();
+    }
+
     private Query recent() {
         // TTL 清理异步执行，查询同时限定七天窗口。
         return Query.query(Criteria.where("finishedAt").gt(Date.from(clock.instant().minus(Duration.ofDays(7)))));
